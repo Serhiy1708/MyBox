@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0a0a0f">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Цигарка +1">
+  <title>Цигарка +1</title>
+  <link rel="icon" type="image/png" href="icon-192.png">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="stylesheet" href="style.css">
+  <style>
+    body { display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 20px; }
+    .q { width: 100%; max-width: 380px; text-align: center; }
+    .q-count { font-size: 72px; font-weight: 700; line-height: 1; }
+    .q-cap { color: var(--text-muted); margin: 6px 0 20px; }
+    .q-status { min-height: 28px; font-size: 18px; margin-bottom: 16px; }
+    .q-big { width: 100%; padding: 26px; font-size: 22px; }
+    .q-row { display: flex; gap: 10px; margin-top: 12px; }
+    .q-row .btn { flex: 1; padding: 12px 8px; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <div class="q">
+    <div class="q-count" id="q_count">…</div>
+    <div class="q-cap">сьогодні</div>
+    <div class="q-status" id="q_status"></div>
+    <button class="btn q-big" id="q_add" hidden>🚬 Викурив +1</button>
+    <div class="q-row">
+      <button class="btn btn-secondary" id="q_undo" hidden>↩ Скасувати</button>
+      <button class="btn btn-secondary" id="q_more" hidden>Ще одна +1</button>
+      <a class="btn btn-secondary" href="./" style="text-decoration:none">Коробка</a>
+    </div>
+  </div>
+
+  <script type="module">
+    import { storage } from "./modules/_storage.js";
+
+    const GUARD = 60000;   // захист від подвійного запису при перезавантаженні сторінки
+    const $ = id => document.getElementById(id);
+    const auto = new URLSearchParams(location.search).get("auto") === "1";
+    let lastId = null;
+
+    const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    const hhmm = t => new Date(t).toLocaleTimeString("uk-UA", { hour: "2-digit", minute: "2-digit" });
+    const dayStart = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); };
+
+    async function read() {
+      const d = await storage.get("smoking", "data", []);
+      return Array.isArray(d) ? d : [];
+    }
+    function show(items) {
+      $("q_count").textContent = items.filter(x => x.ts >= dayStart()).length;
+    }
+
+    async function record() {
+      const items = await read();
+      const rec = { id: uid(), ts: Date.now(), reason: "" };
+      items.unshift(rec);
+      items.sort((a, b) => b.ts - a.ts);
+      await storage.set("smoking", "data", items);
+      const check = await read();                       // переконуємось, що запис збережено
+      if (!check.some(x => x.id === rec.id)) {
+        $("q_status").textContent = "❌ Не вдалося зберегти";
+        return;
+      }
+      lastId = rec.id;
+      show(check);
+      $("q_status").textContent = `✅ Записано о ${hhmm(rec.ts)}`;
+      $("q_undo").hidden = false;
+      $("q_add").hidden = true;
+      $("q_more").hidden = false;
+    }
+
+    async function undo() {
+      if (!lastId) return;
+      const items = (await read()).filter(x => x.id !== lastId);
+      await storage.set("smoking", "data", items);
+      lastId = null;
+      show(items);
+      $("q_status").textContent = "Скасовано";
+      $("q_undo").hidden = true;
+      $("q_more").hidden = true;
+      $("q_add").hidden = false;
+    }
+
+    $("q_add").onclick = record;
+    $("q_more").onclick = record;
+    $("q_undo").onclick = undo;
+
+    (async () => {
+      const items = await read();
+      show(items);
+      const last = items.length ? Math.max(...items.map(x => x.ts)) : 0;
+      if (auto && Date.now() - last > GUARD) {
+        await record();
+      } else {
+        if (auto) $("q_status").textContent = `Щойно вже записано о ${hhmm(last)}`;
+        $("q_add").hidden = false;
+      }
+    })();
+
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").catch(() => {});
+  </script>
+</body>
+</html>

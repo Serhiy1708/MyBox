@@ -4,7 +4,8 @@ const modules = [
   { id: "utility",  title: "Комуналка", icon: "🏠", desc: "Розрахунок платежів",  loaded: false, instance: null },
   { id: "calendar", title: "Календар",  icon: "📅", desc: "Приватний календар",   loaded: false, instance: null },
   { id: "construction", title: "Будівництво", icon: "🏗️", desc: "Будівельні витрати", loaded: false, instance: null },
-  { id: "notes",    title: "Шпаргалки", icon: "📒", desc: "Команди та приклади", loaded: false, instance: null }
+  { id: "notes",    title: "Шпаргалки", icon: "📒", desc: "Команди та приклади", loaded: false, instance: null },
+  { id: "smoking",  title: "Цигарки",   icon: "🚬", desc: "Лічильник і статистика", loaded: false, instance: null }
 ];
 
 // ============ DOM ============

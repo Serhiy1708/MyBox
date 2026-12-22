@@ -8,5 +8,13 @@
   "orientation": "portrait",
   "background_color": "#0a0a0f",
   "theme_color": "#0a0a0f",
-  "lang": "uk"
+  "lang": "uk",
+  "shortcuts": [
+    {
+      "name": "Цигарка +1",
+      "short_name": "+1",
+      "url": "./quick.html?auto=1",
+      "icons": [{ "src": "icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ]
 }
