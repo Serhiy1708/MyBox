@@ -1,4 +1,4 @@
-const CACHE = "mybox-v11";
+const CACHE = "mybox-v12";
 
 // INSTALL: закешувати файли
 self.addEventListener("install", (e) => {
@@ -12,6 +12,7 @@ self.addEventListener("install", (e) => {
         c.add("./modules/credit.js").catch(err => console.warn("Не закешовано credit.js:", err)),
         c.add("./modules/utility.js").catch(err => console.warn("Не закешовано utility.js:", err)),
         c.add("./modules/calendar.js").catch(err => console.warn("Не закешовано calendar.js:", err)),
+        c.add("./modules/notes.js").catch(err => console.warn("Не закешовано notes.js:", err)),
         c.add("./modules/construction.js").catch(err => console.warn("Не закешовано construction.js:", err)) // ← НОВИЙ
       ]);
     })
