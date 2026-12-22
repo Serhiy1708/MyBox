@@ -10,6 +10,8 @@ let timer = null;
 let pickedReason = "";   // причина для наступного запису
 let editId = null;
 let visBound = false;
+let sleep = [];          // [{ id, from, to|null }] — періоди сну, to=null означає «спить зараз»
+let editSleepId = null;
 
 const $ = s => box.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -25,6 +27,9 @@ async function load() {
   const data = await storage.get("smoking", "data", []);
   items = Array.isArray(data) ? data.filter(x => x && Number.isFinite(x.ts)) : [];
   sortItems();
+  const sl = await storage.get("smoking", "sleep", []);
+  sleep = Array.isArray(sl) ? sl.filter(x => x && Number.isFinite(x.from)) : [];
+  sleep.sort((a, b) => b.from - a.from);
 }
 function sortItems() { items.sort((a, b) => b.ts - a.ts); }
 
@@ -36,6 +41,90 @@ function startOfWeek(t) {
   return d.getTime();
 }
 function startOfMonth(t) { const d = new Date(startOfDay(t)); d.setDate(1); return d.getTime(); }
+
+// Час між a і b без урахування сну
+function awake(a, b) {
+  if (b <= a) return 0;
+  const spans = sleep.map(x => [x.from, x.to == null ? Infinity : x.to])
+    .filter(([f, t]) => t > a && f < b).sort((x, y) => x[0] - y[0]);
+  let total = b - a, covered = -Infinity;
+  for (const [f, t] of spans) {
+    const st = Math.max(f, a, covered), en = Math.min(t, b);
+    if (en > st) total -= en - st;
+    covered = Math.max(covered, en);
+  }
+  return total;
+}
+
+const saveSleep = () => storage.set("smoking", "sleep", sleep);
+const sleepingNow = () => sleep.find(x => x.to == null);
+
+async function toggleSleep() {
+  await load();
+  const open = sleepingNow();
+  if (open) open.to = Date.now();
+  else sleep.unshift({ id: uid(), from: Date.now(), to: null });
+  await saveSleep();
+  render();
+}
+
+function openSleepForm(x) {
+  editSleepId = x.id;
+  $("#sm_sleepform").hidden = false;
+  $("#sm_sfrom").value = toInput(x.from);
+  $("#sm_sto").value = x.to == null ? "" : toInput(x.to);
+  $("#sm_sleepform").scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+async function submitSleep() {
+  const x = sleep.find(i => i.id === editSleepId);
+  if (!x) return;
+  const from = new Date($("#sm_sfrom").value).getTime();
+  const toRaw = $("#sm_sto").value;
+  const to = toRaw ? new Date(toRaw).getTime() : null;
+  if (!Number.isFinite(from) || (to !== null && (!Number.isFinite(to) || to <= from))) {
+    alert("Перевірте час: «прокинувся» має бути пізніше за «заснув»");
+    return;
+  }
+  if (to === null && sleep.some(i => i.id !== x.id && i.to == null)) {
+    alert("Уже є незавершений сон. Вкажіть час пробудження");
+    return;
+  }
+  x.from = from; x.to = to;
+  sleep.sort((a, b) => b.from - a.from);
+  await saveSleep();
+  $("#sm_sleepform").hidden = true;
+  editSleepId = null;
+  render();
+}
+
+async function removeSleep(id) {
+  if (!confirm("Видалити цей сон?")) return;
+  sleep = sleep.filter(x => x.id !== id);
+  await saveSleep();
+  render();
+}
+
+function renderSleep() {
+  const open = sleepingNow(), now = Date.now();
+  $("#sm_sleepbtn").textContent = open ? "☀️ Прокинувся" : "😴 Іду спати";
+  $("#sm_sleepnote").textContent = open ? `💤 Спиш з ${fmtTime(open.from)} (${fmtDur(now - open.from)}), таймер на паузі` : "";
+  $("#sm_timer").classList.toggle("sl", !!open);
+  const list = $("#sm_sleeplist");
+  if (!sleep.length) { list.replaceChildren(el("div", "Записів сну ще немає", "sm-empty")); return; }
+  list.replaceChildren(...sleep.slice(0, 10).map(x => {
+    const row = el("div", "", "sm-item"), info = el("div", "", "sm-info");
+    const end = x.to == null ? "триває" : `${fmtDate(x.to) === fmtDate(x.from) ? "" : fmtDate(x.to) + ", "}${fmtTime(x.to)}`;
+    info.append(el("div", `${fmtDate(x.from)}, ${fmtTime(x.from)} → ${end}`, "sm-when"),
+                el("div", fmtDur((x.to == null ? now : x.to) - x.from), "sm-reason"));
+    const ed = el("button", "✎", "sm-icon"), del = el("button", "✕", "sm-icon sm-del");
+    ed.setAttribute("aria-label", "Редагувати"); del.setAttribute("aria-label", "Видалити");
+    ed.onclick = () => openSleepForm(x);
+    del.onclick = () => removeSleep(x.id);
+    row.append(info, ed, del);
+    return row;
+  }));
+}
 
 function fmtDur(ms) {
   ms = Math.max(0, ms);
@@ -107,13 +196,13 @@ function stats(now) {
   const daysIn = from => Math.max(1, Math.ceil((now - from) / DAY));
 
   const gaps = [];
-  for (let i = 1; i < asc.length; i++) gaps.push({ ms: asc[i] - asc[i - 1], end: asc[i] });
+  for (let i = 1; i < asc.length; i++) gaps.push({ ms: awake(asc[i - 1], asc[i]), end: asc[i] });
   const avg = gaps.length ? gaps.reduce((s, g) => s + g.ms, 0) / gaps.length : null;
 
   let longest = null;
   for (const g of gaps) if (!longest || g.ms > longest.ms) longest = g;
   const last = asc.length ? asc[asc.length - 1] : null;
-  const current = last ? now - last : null;
+  const current = last ? awake(last, now) : null;
   let longestText = "—";
   if (longest || current) {
     const useCurrent = current !== null && (!longest || current >= longest.ms);
@@ -137,7 +226,9 @@ function renderTimer() {
   if (!box || !box.isConnected) { clearInterval(timer); return; }
   const last = items.length ? items[0].ts : null;
   const t = $("#sm_timer");
-  if (t) t.textContent = last ? fmtTimer(Date.now() - last) : "—";
+  if (t) t.textContent = last ? fmtTimer(awake(last, Date.now())) : "—";
+  const open = sleepingNow(), n = $("#sm_sleepnote");
+  if (open && n) n.textContent = `💤 Спиш з ${fmtTime(open.from)} (${fmtDur(Date.now() - open.from)}), таймер на паузі`;
 }
 
 function render() {
@@ -146,6 +237,7 @@ function render() {
   const lastTs = items.length ? items[0].ts : null;
 
   $("#sm_today").textContent = s.c.day;
+  renderSleep();
   $("#sm_last").textContent = lastTs ? `Остання: ${fmtDate(lastTs) === fmtDate(now) ? "" : fmtDate(lastTs) + ", "}${fmtTime(lastTs)}` : "Записів ще немає";
   renderTimer();
 
@@ -226,6 +318,8 @@ export default {
       border-bottom: 1px solid var(--border); font-size: 14px; }
     .sm-line:last-child { border-bottom: none; }
     .sm-line b { text-align: right; font-weight: 600; }
+    .sm-sleepbtn { width: 100%; margin-top: 12px; padding: 12px; }
+    .sm-timer.sl { opacity: 0.45; }
     .sm-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
     .sm-head h3 { font-size: 16px; }
     .sm-small { background: var(--card); color: var(--text); border: 1px solid var(--border);
@@ -254,6 +348,8 @@ export default {
         <div class="sm-cap">сьогодні</div>
         <div class="sm-timer" id="sm_timer">—</div>
         <div class="sm-cap" id="sm_last"></div>
+        <div class="sm-cap" id="sm_sleepnote"></div>
+        <button class="btn btn-secondary sm-sleepbtn" id="sm_sleepbtn">😴 Іду спати</button>
         <button class="btn sm-main" id="sm_add">Викурив цигарку +1</button>
         <div class="sm-chips" id="sm_chips"></div>
         <div class="sm-hint">Причину можна вибрати перед натисканням (необов'язково)</div>
@@ -281,6 +377,20 @@ export default {
       </div>
 
       <div id="sm_list"></div>
+
+      <div class="sm-head" style="margin-top:20px"><h3>Сон</h3></div>
+      <div class="sm-form" id="sm_sleepform" hidden>
+        <h4>Редагувати сон</h4>
+        <label class="sm-cap">Заснув</label>
+        <input type="datetime-local" id="sm_sfrom">
+        <label class="sm-cap">Прокинувся (порожньо, якщо спиш зараз)</label>
+        <input type="datetime-local" id="sm_sto">
+        <div class="sm-row">
+          <button class="btn" id="sm_ssave">Зберегти</button>
+          <button class="btn btn-secondary" id="sm_scancel">Скасувати</button>
+        </div>
+      </div>
+      <div id="sm_sleeplist"></div>
     </div>
   `,
 
@@ -302,10 +412,14 @@ export default {
     $("#sm_add").addEventListener("click", addNow);
     $("#sm_manual").addEventListener("click", () => openForm(null));
     $("#sm_save").addEventListener("click", submitForm);
+    $("#sm_sleepbtn").addEventListener("click", toggleSleep);
+    $("#sm_ssave").addEventListener("click", submitSleep);
+    $("#sm_scancel").addEventListener("click", () => { $("#sm_sleepform").hidden = true; editSleepId = null; });
     $("#sm_cancel").addEventListener("click", () => { $("#sm_form").hidden = true; editId = null; });
 
     clearInterval(timer);
     timer = setInterval(renderTimer, 1000);
+    editSleepId = null;
     if (!visBound) {
       visBound = true;
       document.addEventListener("visibilitychange", async () => {
@@ -315,18 +429,23 @@ export default {
     render();
   },
 
-  async getData() { return { items }; },
+  async getData() { return { items, sleep }; },
 
   async setData(data) {
     items = (data && Array.isArray(data.items)) ? data.items : [];
     sortItems();
     await save();
+    sleep = (data && Array.isArray(data.sleep)) ? data.sleep : [];
+    sleep.sort((a, b) => b.from - a.from);
+    await saveSleep();
     if (box && box.isConnected) render();
   },
 
   async resetData() {
     items = [];
+    sleep = [];
     await save();
+    await saveSleep();
     if (box && box.isConnected) render();
   }
 };
