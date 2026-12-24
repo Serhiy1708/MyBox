@@ -1,4 +1,4 @@
-const CACHE = "mybox-v17";
+const CACHE = "mybox-v18";
 
 // INSTALL: закешувати файли
 self.addEventListener("install", (e) => {
