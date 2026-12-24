@@ -12,6 +12,7 @@ let editId = null;
 let visBound = false;
 let sleep = [];          // [{ id, from, to|null }] — періоди сну, to=null означає «спить зараз»
 let editSleepId = null;
+let nocig = [];          // [{ id, from, to|null }] — періоди «нема сигарет»
 
 const $ = s => box.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -30,6 +31,9 @@ async function load() {
   const sl = await storage.get("smoking", "sleep", []);
   sleep = Array.isArray(sl) ? sl.filter(x => x && Number.isFinite(x.from)) : [];
   sleep.sort((a, b) => b.from - a.from);
+  const nc = await storage.get("smoking", "nocig", []);
+  nocig = Array.isArray(nc) ? nc.filter(x => x && Number.isFinite(x.from)) : [];
+  if (closeNoCigBySmoking()) await saveNoCig();
 }
 function sortItems() { items.sort((a, b) => b.ts - a.ts); }
 
@@ -42,17 +46,50 @@ function startOfWeek(t) {
 }
 function startOfMonth(t) { const d = new Date(startOfDay(t)); d.setDate(1); return d.getTime(); }
 
-// Час між a і b без урахування сну
-function awake(a, b) {
-  if (b <= a) return 0;
-  const spans = sleep.map(x => [x.from, x.to == null ? Infinity : x.to])
-    .filter(([f, t]) => t > a && f < b).sort((x, y) => x[0] - y[0]);
-  let total = b - a, covered = -Infinity;
-  for (const [f, t] of spans) {
-    const st = Math.max(f, a, covered), en = Math.min(t, b);
-    if (en > st) total -= en - st;
-    covered = Math.max(covered, en);
+const openNoCig = () => nocig.find(x => x.to == null);
+const saveNoCig = () => storage.set("smoking", "nocig", nocig);
+
+// Якщо після початку періоду «нема сигарет» з'явився запис про цигарку, період завершується на цьому записі
+function closeNoCigBySmoking() {
+  const o = openNoCig();
+  if (!o) return false;
+  const later = items.map(x => x.ts).filter(t => t >= o.from).sort((a, b) => a - b)[0];
+  if (later === undefined) return false;
+  o.to = later;
+  return true;
+}
+
+function mergeSpans(spans) {
+  const sorted = spans.slice().sort((a, b) => a[0] - b[0]), out = [];
+  for (const sp of sorted) {
+    const last = out[out.length - 1];
+    if (last && sp[0] <= last[1]) last[1] = Math.max(last[1], sp[1]);
+    else out.push([sp[0], sp[1]]);
   }
+  return out;
+}
+function subtractSpans(span, cuts) {          // span мінус cuts (cuts відсортовані й злиті)
+  const out = []; let cur = span[0];
+  for (const [f, t] of cuts) {
+    if (t <= cur) continue;
+    if (f >= span[1]) break;
+    if (f > cur) out.push([cur, f]);
+    cur = Math.max(cur, t);
+  }
+  if (cur < span[1]) out.push([cur, span[1]]);
+  return out;
+}
+
+// Час між a і b. Сон не рахується, крім періодів «нема сигарет» (там іде реальний час).
+// skipNoCig = true: періоди «нема сигарет» теж не рахуються (для середнього інтервалу).
+function awake(a, b, skipNoCig = false) {
+  if (b <= a) return 0;
+  const nc = mergeSpans(nocig.map(x => [x.from, x.to == null ? Infinity : x.to]));
+  let cuts = [];
+  for (const x of sleep) cuts.push(...subtractSpans([x.from, x.to == null ? Infinity : x.to], nc));
+  if (skipNoCig) cuts.push(...nc);
+  let total = b - a;
+  for (const [f, t] of mergeSpans(cuts)) total -= Math.max(0, Math.min(t, b) - Math.max(f, a));
   return total;
 }
 
@@ -65,6 +102,22 @@ async function toggleSleep() {
   if (open) open.to = Date.now();
   else sleep.unshift({ id: uid(), from: Date.now(), to: null });
   await saveSleep();
+  render();
+}
+
+function noteText() {
+  const nc = openNoCig(), open = sleepingNow(), now = Date.now();
+  if (nc) return `🚫 Без сигарет з ${fmtDate(nc.from)}, ${fmtTime(nc.from)} (${fmtDur(now - nc.from)}). Час іде без пауз`;
+  if (open) return `💤 Спиш з ${fmtTime(open.from)} (${fmtDur(now - open.from)}), таймер на паузі`;
+  return "";
+}
+
+async function toggleNoCig() {
+  await load();
+  const o = openNoCig();
+  if (o) o.to = Date.now();
+  else nocig.unshift({ id: uid(), from: Date.now(), to: null });
+  await saveNoCig();
   render();
 }
 
@@ -106,10 +159,12 @@ async function removeSleep(id) {
 }
 
 function renderSleep() {
-  const open = sleepingNow(), now = Date.now();
+  const open = sleepingNow(), nc = openNoCig(), now = Date.now();
   $("#sm_sleepbtn").textContent = open ? "☀️ Прокинувся" : "😴 Іду спати";
-  $("#sm_sleepnote").textContent = open ? `💤 Спиш з ${fmtTime(open.from)} (${fmtDur(now - open.from)}), таймер на паузі` : "";
-  $("#sm_timer").classList.toggle("sl", !!open);
+  $("#sm_sleepbtn").hidden = !!nc && !open;
+  $("#sm_nocigbtn").textContent = nc ? "🛒 Сигарети з'явились" : "🚫 Нема сигарет";
+  $("#sm_sleepnote").textContent = noteText();
+  $("#sm_timer").classList.toggle("sl", !!open && !nc);
   const list = $("#sm_sleeplist");
   if (!sleep.length) { list.replaceChildren(el("div", "Записів сну ще немає", "sm-empty")); return; }
   list.replaceChildren(...sleep.slice(0, 10).map(x => {
@@ -149,6 +204,8 @@ function toInput(t) {
 // ---------- дії ----------
 async function addNow() {
   await load();
+  const o = openNoCig();
+  if (o) { o.to = Date.now(); await saveNoCig(); }
   items.unshift({ id: uid(), ts: Date.now(), reason: pickedReason });
   pickedReason = "";
   await save();
@@ -175,6 +232,7 @@ async function submitForm() {
     items.push({ id: uid(), ts, reason });
   }
   sortItems();
+  if (closeNoCigBySmoking()) await saveNoCig();
   await save();
   $("#sm_form").hidden = true;
   editId = null;
@@ -196,8 +254,8 @@ function stats(now) {
   const daysIn = from => Math.max(1, Math.ceil((now - from) / DAY));
 
   const gaps = [];
-  for (let i = 1; i < asc.length; i++) gaps.push({ ms: awake(asc[i - 1], asc[i]), end: asc[i] });
-  const avg = gaps.length ? gaps.reduce((s, g) => s + g.ms, 0) / gaps.length : null;
+  for (let i = 1; i < asc.length; i++) gaps.push({ ms: awake(asc[i - 1], asc[i]), avgMs: awake(asc[i - 1], asc[i], true), end: asc[i] });
+  const avg = gaps.length ? gaps.reduce((s, g) => s + g.avgMs, 0) / gaps.length : null;
 
   let longest = null;
   for (const g of gaps) if (!longest || g.ms > longest.ms) longest = g;
@@ -227,8 +285,8 @@ function renderTimer() {
   const last = items.length ? items[0].ts : null;
   const t = $("#sm_timer");
   if (t) t.textContent = last ? fmtTimer(awake(last, Date.now())) : "—";
-  const open = sleepingNow(), n = $("#sm_sleepnote");
-  if (open && n) n.textContent = `💤 Спиш з ${fmtTime(open.from)} (${fmtDur(Date.now() - open.from)}), таймер на паузі`;
+  const n = $("#sm_sleepnote");
+  if (n) n.textContent = noteText();
 }
 
 function render() {
@@ -294,6 +352,7 @@ export default {
   icon: "🚬",
 
   styles: `
+    .sm-wrap [hidden] { display: none !important; }
     .sm-wrap { padding-bottom: 20px; max-width: 560px; margin: 0 auto; }
     .sm-hero { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-lg);
       padding: 20px 16px; text-align: center; margin-bottom: 14px; }
@@ -318,7 +377,7 @@ export default {
       border-bottom: 1px solid var(--border); font-size: 14px; }
     .sm-line:last-child { border-bottom: none; }
     .sm-line b { text-align: right; font-weight: 600; }
-    .sm-sleepbtn { width: 100%; margin-top: 12px; padding: 12px; }
+    .sm-sleepbtn { width: 100%; margin-top: 10px; padding: 12px; }
     .sm-timer.sl { opacity: 0.45; }
     .sm-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
     .sm-head h3 { font-size: 16px; }
@@ -350,6 +409,7 @@ export default {
         <div class="sm-cap" id="sm_last"></div>
         <div class="sm-cap" id="sm_sleepnote"></div>
         <button class="btn btn-secondary sm-sleepbtn" id="sm_sleepbtn">😴 Іду спати</button>
+        <button class="btn btn-secondary sm-sleepbtn" id="sm_nocigbtn">🚫 Нема сигарет</button>
         <button class="btn sm-main" id="sm_add">Викурив цигарку +1</button>
         <div class="sm-chips" id="sm_chips"></div>
         <div class="sm-hint">Причину можна вибрати перед натисканням (необов'язково)</div>
@@ -413,6 +473,7 @@ export default {
     $("#sm_manual").addEventListener("click", () => openForm(null));
     $("#sm_save").addEventListener("click", submitForm);
     $("#sm_sleepbtn").addEventListener("click", toggleSleep);
+    $("#sm_nocigbtn").addEventListener("click", toggleNoCig);
     $("#sm_ssave").addEventListener("click", submitSleep);
     $("#sm_scancel").addEventListener("click", () => { $("#sm_sleepform").hidden = true; editSleepId = null; });
     $("#sm_cancel").addEventListener("click", () => { $("#sm_form").hidden = true; editId = null; });
@@ -429,7 +490,7 @@ export default {
     render();
   },
 
-  async getData() { return { items, sleep }; },
+  async getData() { return { items, sleep, nocig }; },
 
   async setData(data) {
     items = (data && Array.isArray(data.items)) ? data.items : [];
@@ -438,14 +499,18 @@ export default {
     sleep = (data && Array.isArray(data.sleep)) ? data.sleep : [];
     sleep.sort((a, b) => b.from - a.from);
     await saveSleep();
+    nocig = (data && Array.isArray(data.nocig)) ? data.nocig : [];
+    await saveNoCig();
     if (box && box.isConnected) render();
   },
 
   async resetData() {
     items = [];
     sleep = [];
+    nocig = [];
     await save();
     await saveSleep();
+    await saveNoCig();
     if (box && box.isConnected) render();
   }
 };
